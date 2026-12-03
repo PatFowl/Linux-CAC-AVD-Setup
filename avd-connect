@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# avd-connect - FreeRDP wrapper for Azure Virtual Desktop with CAC redirection.
+#   avd-connect [--gov] WORKSPACE.rdpw [extra freerdp args...]
+#
+#   WORKSPACE.rdpw  the AVD workspace's RDP file (FreeRDP can't subscribe to a feed URL
+#                   like the Microsoft client; it needs the .rdpw/.rdp file instead)
+#   --gov           Azure Government / DoD tenant (login.microsoftonline.us, www.wvd.azure.us).
+#                   FreeRDP < 3.34 defaults to commercial endpoints and fails on these.
+# Env: AVD_AAD_HELPER=/path/to/freerdp-xdg-aad-helper  (browser sign-in helper, if needed)
+#      AVD_INSECURE_CERT=1                            (adds /cert:ignore; weakens TLS checks)
+# Sign-in opens a browser: choose your CAC cert there. Extra args go straight to FreeRDP.
+set -u
+GOV=false
+if [ "${1:-}" = "--gov" ]; then GOV=true; shift; fi
+
+if   command -v xfreerdp3 >/dev/null; then FR=xfreerdp3
+elif command -v sdl-freerdp3 >/dev/null; then FR=sdl-freerdp3
+elif command -v xfreerdp  >/dev/null; then FR=xfreerdp
+elif command -v sdl-freerdp >/dev/null; then FR=sdl-freerdp
+elif command -v wlfreerdp3 >/dev/null && [ -n "${WAYLAND_DISPLAY:-}" ]; then FR=wlfreerdp3
+else echo "FreeRDP not found (run avd_setup.sh)" >&2; exit 1; fi
+
+ver="$("$FR" /version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)"
+major="${ver%%.*}"; rest="${ver#*.}"; minor="${rest%%.*}"
+if [ "${major:-0}" -lt 3 ]; then
+  echo "warning: FreeRDP $ver has no Azure AD/AVD sign-in support; need 3.x (3.34+ for --gov without overrides)." >&2
+elif $GOV && [ "${minor:-0}" -lt 34 ]; then
+  echo "note: FreeRDP $ver predates the sovereign-cloud fix; using manual /azure overrides." >&2
+fi
+
+systemctl is-active --quiet pcscd.socket || systemctl is-active --quiet pcscd.service || \
+  echo "warning: pcscd doesn't look active (run cac_setup.sh)" >&2
+
+args=(/smartcard +clipboard +auto-reconnect /dynamic-resolution /sound /microphone)
+if $GOV; then
+  az="ad:login.microsoftonline.us,tenantid:common,avd-scope:https%3A%2F%2Fwww.wvd.azure.us%2F.default%20openid%20profile%20offline_access"
+  [ -n "${AVD_AAD_HELPER:-}" ] && az="$az,auth-helper:$AVD_AAD_HELPER"
+  args+=("/azure:$az")
+fi
+[ "${AVD_INSECURE_CERT:-}" = 1 ] && args+=(/cert:ignore)
+
+exec "$FR" "$@" "${args[@]}"
