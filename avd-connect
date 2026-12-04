@@ -1,42 +1,136 @@
 #!/usr/bin/env bash
-# avd-connect - FreeRDP wrapper for Azure Virtual Desktop with CAC redirection.
-#   avd-connect [--gov] WORKSPACE.rdpw [extra freerdp args...]
-#
-#   WORKSPACE.rdpw  the AVD workspace's RDP file (FreeRDP can't subscribe to a feed URL
-#                   like the Microsoft client; it needs the .rdpw/.rdp file instead)
-#   --gov           Azure Government / DoD tenant (login.microsoftonline.us, www.wvd.azure.us).
-#                   FreeRDP < 3.34 defaults to commercial endpoints and fails on these.
-# Env: AVD_AAD_HELPER=/path/to/freerdp-xdg-aad-helper  (browser sign-in helper, if needed)
-#      AVD_INSECURE_CERT=1                            (adds /cert:ignore; weakens TLS checks)
-# Sign-in opens a browser: choose your CAC cert there. Extra args go straight to FreeRDP.
+# avd-connect - Launch Azure Virtual Desktop with FreeRDP and CAC smart card redirection.
+#   avd-connect                   First run asks for your .rdpw file and keeps a copy; later runs just connect.
+#   avd-connect FILE.rdpw         Use this file instead (not saved).
+#   avd-connect --gov | --commercial   Override cloud detection (normally read from the .rdpw).
+# Saved files live in ${XDG_CONFIG_HOME:-~/.config}/avd-connect/ - delete the file there to switch workspaces.
+# Extra arguments go straight to FreeRDP.
+# Env: AVD_AAD_HELPER=PATH  browser sign-in helper (default: autodetect)
+#      AVD_DYNAMIC_RES=1    resize session with the window (fails if the .rdpw sets smart sizing)
+#      AVD_INSECURE_CERT=1  adds /cert:ignore; weakens TLS checks, for diagnosis only
+#      AVD_DRYRUN=1         print the FreeRDP command instead of running it
 set -u
-GOV=false
-if [ "${1:-}" = "--gov" ]; then GOV=true; shift; fi
 
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/avd-connect"
+CLOUD=auto
+passthru=()
+for a in "$@"; do
+  case "$a" in
+    --gov)        CLOUD=gov ;;
+    --commercial) CLOUD=commercial ;;
+    -h|--help)    awk 'NR>1 && /^#/ {sub(/^# ?/,""); print; next} NR>1 {exit}' "$0"; exit 0 ;;
+    *)            passthru+=("$a") ;;
+  esac
+done
+
+die() { echo "avd-connect: $*" >&2; exit 1; }
+
+# ---- find FreeRDP
 if   command -v xfreerdp3 >/dev/null; then FR=xfreerdp3
 elif command -v sdl-freerdp3 >/dev/null; then FR=sdl-freerdp3
 elif command -v xfreerdp  >/dev/null; then FR=xfreerdp
 elif command -v sdl-freerdp >/dev/null; then FR=sdl-freerdp
 elif command -v wlfreerdp3 >/dev/null && [ -n "${WAYLAND_DISPLAY:-}" ]; then FR=wlfreerdp3
-else echo "FreeRDP not found (run avd_setup.sh)" >&2; exit 1; fi
+else die "FreeRDP not found (run avd_setup.sh)"; fi
 
+# ---- choose the workspace file
+RDPFILE=""
+has_target=false
+for a in "${passthru[@]+"${passthru[@]}"}"; do
+  case "$a" in
+    *.rdp|*.rdpw) has_target=true; [ -z "$RDPFILE" ] && RDPFILE="$a" ;;
+    /v:*)         has_target=true ;;
+  esac
+done
+
+pick_file() {
+  mkdir -p "$CONF" && chmod 700 "$CONF"
+  local files=() f p dest
+  shopt -s nullglob
+  files=("$CONF"/*.rdpw "$CONF"/*.rdp)
+  shopt -u nullglob
+
+  if [ "${#files[@]}" -eq 1 ]; then RDPFILE="${files[0]}"; return 0; fi
+
+  if [ "${#files[@]}" -gt 1 ]; then
+    [ -t 0 ] || die "several files in $CONF; pass the one you want on the command line."
+    echo "Which desktop?" >&2
+    select f in "${files[@]##*/}"; do
+      if [ -n "${f:-}" ]; then RDPFILE="$CONF/$f"; return 0; fi
+    done
+    return 1
+  fi
+
+  [ -t 0 ] || die "no .rdpw file saved in $CONF; run avd-connect from a terminal or pass a file."
+  echo "No workspace file saved yet (it will be kept in $CONF)." >&2
+  echo "Enter the path to your .rdpw/.rdp file. You can drag the file into this window." >&2
+  while true; do
+    read -e -r -p "File (blank to cancel): " p || return 1
+    p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"   # trim
+    p="${p#\'}"; p="${p%\'}"; p="${p#\"}"; p="${p%\"}"               # drag-and-drop quotes
+    p="${p//\\ / }"                                                  # drag-and-drop escaped spaces
+    p="${p/#\~/$HOME}"
+    [ -z "$p" ] && return 1
+    [ -f "$p" ] || { echo "Not found: $p" >&2; continue; }
+    case "$p" in *.rdp|*.rdpw) ;; *) echo "Expected a .rdp or .rdpw file." >&2; continue ;; esac
+    grep -aqi '^full address' "$p" || { echo "That doesn't look like an RDP file." >&2; continue; }
+    dest="$CONF/$(basename "$p")"
+    if [ "$(readlink -f "$p")" != "$(readlink -f "$dest")" ]; then cp -- "$p" "$dest" || return 1; fi
+    chmod 600 "$dest"
+    echo "Saved to $dest" >&2
+    RDPFILE="$dest"
+    return 0
+  done
+}
+
+if ! $has_target; then
+  pick_file || exit 1
+  passthru=("$RDPFILE" "${passthru[@]+"${passthru[@]}"}")
+fi
+[ -z "$RDPFILE" ] || [ -r "$RDPFILE" ] || die "cannot read $RDPFILE"
+
+# ---- cloud: Azure Government vs commercial (the .rdpw says which)
+if [ "$CLOUD" = auto ]; then
+  CLOUD=commercial
+  if [ -n "$RDPFILE" ] && grep -aqiE '^geo:s:USG|azure\.us|microsoftonline\.us|usgovcloudapi' "$RDPFILE"; then
+    CLOUD=gov
+  fi
+  echo "avd-connect: using $CLOUD cloud settings (from the workspace file; override with --gov / --commercial)" >&2
+fi
+
+# ---- FreeRDP version
 ver="$("$FR" /version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)"
 major="${ver%%.*}"; rest="${ver#*.}"; minor="${rest%%.*}"
 if [ "${major:-0}" -lt 3 ]; then
-  echo "warning: FreeRDP $ver has no Azure AD/AVD sign-in support; need 3.x (3.34+ for --gov without overrides)." >&2
-elif $GOV && [ "${minor:-0}" -lt 34 ]; then
-  echo "note: FreeRDP $ver predates the sovereign-cloud fix; using manual /azure overrides." >&2
+  echo "warning: FreeRDP ${ver:-?} has no Azure AD/AVD sign-in support; need 3.x (3.34+ for Azure Government)." >&2
+fi
+# FreeRDP 3.34+ has built-in sovereign cloud support (/azure:cloud:usgov); older 3.x needs manual overrides.
+BUILTIN_CLOUD=false
+if [ "${major:-0}" -gt 3 ] || { [ "${major:-0}" -eq 3 ] && [ "${minor:-0}" -ge 34 ]; }; then BUILTIN_CLOUD=true; fi
+if [ "$CLOUD" = gov ] && ! $BUILTIN_CLOUD; then
+  echo "note: FreeRDP ${ver:-?} predates the sovereign-cloud fix (3.34); using manual /azure overrides, which are less tested." >&2
 fi
 
 systemctl is-active --quiet pcscd.socket || systemctl is-active --quiet pcscd.service || \
   echo "warning: pcscd doesn't look active (run cac_setup.sh)" >&2
 
-args=(/smartcard +clipboard +auto-reconnect /dynamic-resolution /sound /microphone)
-if $GOV; then
-  az="ad:login.microsoftonline.us,tenantid:common,avd-scope:https%3A%2F%2Fwww.wvd.azure.us%2F.default%20openid%20profile%20offline_access"
-  [ -n "${AVD_AAD_HELPER:-}" ] && az="$az,auth-helper:$AVD_AAD_HELPER"
+# ---- build the FreeRDP command
+# /dynamic-resolution conflicts with the "smart sizing" setting most .rdpw files carry, so it's opt-in.
+args=(/smartcard +clipboard +auto-reconnect /sound /microphone)
+[ "${AVD_DYNAMIC_RES:-}" = 1 ] && args+=(/dynamic-resolution)
+if [ "$CLOUD" = gov ]; then
+  if $BUILTIN_CLOUD; then
+    az="cloud:usgov,auth-helper:${AVD_AAD_HELPER:-autodetect}"
+  else
+    az="ad:login.microsoftonline.us,tenantid:common,avd-scope:https%3A%2F%2Fwww.wvd.azure.us%2F.default%20openid%20profile%20offline_access"
+    [ -n "${AVD_AAD_HELPER:-}" ] && az="$az,auth-helper:$AVD_AAD_HELPER"
+  fi
   args+=("/azure:$az")
 fi
 [ "${AVD_INSECURE_CERT:-}" = 1 ] && args+=(/cert:ignore)
 
-exec "$FR" "$@" "${args[@]}"
+if [ "${AVD_DRYRUN:-}" = 1 ]; then
+  printf '%q ' "$FR" "${passthru[@]}" "${args[@]}"; echo
+  exit 0
+fi
+exec "$FR" "${passthru[@]}" "${args[@]}"
