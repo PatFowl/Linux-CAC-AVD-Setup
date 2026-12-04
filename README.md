@@ -1,6 +1,8 @@
 # Linux-CAC-AVD-Setup
 
-Get a Common Access Card (CAC) working on Linux: reader drivers, DoD certificates, browser configuration, and optionally a remote desktop client for Azure Virtual Desktop (AVD).
+Get a Common Access Card (CAC) working on Linux: reader drivers, DoD certificates, browser configuration, and optionally a remote desktop client for Azure Virtual Desktop (AVD). 
+
+This is still early in development. I am creating this because I have not found a project that automates the setup of the Army's Azure Virtual Desktop on Linux. Used this script on my personal Fedora machine to get AVD with CAC pass through working and hoping to help others out, but Distro support is going to be mixed for the AVD portion because FreeRDP 3.34+ has an Azure Gov fix which hasn't been pushed to many distros yet.
 
 ## Quick start
 
@@ -16,11 +18,15 @@ bash -c "$(wget -qO- https://raw.githubusercontent.com/PatFowl/Linux-CAC-AVD-Set
 
 Or use **Code > Download ZIP** on the [GitHub page](https://github.com/PatFowl/Linux-CAC-AVD-Setup), unzip it, and grant execute permisions. If you prefer `git`, `git clone https://github.com/PatFowl/Linux-CAC-AVD-Setup.git` works too.
 
-Then:
-
+Validate you CAC works by:
 1. Plug in your reader and card, and run `pcsc_scan`. You should see the card's ATR.
 2. Restart your browser. In Firefox, check Settings > Privacy & Security > Security Devices for **CAC Module**.
 3. Visit a CAC-protected site and choose your certificate.
+
+For Army Azure Virtual Desktop access:
+1. You will need to first pull a .rdpw file from the Remote Desktop Web Client here: https://client.wvd.azure.us/arm/webclient/index.html
+2. After signing in click on the gear icon in the top right cornersettings, and swap from "open resources in the browser" to "Download the rdp file"sc
+3. Running avd-connect should prompt you for the .rdpw file, pass the path to it and it should redirect you to a web browser sign in before launching 
 
 ## `cac_setup.sh`
 
@@ -59,12 +65,11 @@ Anything extra you pass is handed straight to FreeRDP.
 
 Things to know:
 
-- **You need the workspace's `.rdpw` or `.rdp` file.** Unlike the Microsoft client, FreeRDP can't subscribe to a workspace feed URL. Ask your AVD admin if you can't find one.
+- **You need the workspace's `.rdpw` or `.rdp` file.** Unlike the Microsoft client, FreeRDP can't subscribe to a workspace feed URL. You should be able to get it from the Remote Desktop Web Client.
 - **Sign-in opens a browser.** Pick your CAC certificate there, which is why `cac_setup.sh` comes first.
-- **`--gov`** sets the Azure Government endpoints (`login.microsoftonline.us`, `www.wvd.azure.us`). FreeRDP before 3.34 defaults to commercial endpoints, so `--gov` supplies them manually on older versions.
+- **FreeRDP before 3.34 defaults to commercial endpoints
 - **FreeRDP 3.x is required** for AVD sign-in. Fedora 43/44 stable ships 3.33.x, so `avd_setup.sh` pulls 3.34.x from `updates-testing`. Other distros may ship older versions.
 - **Inside the remote session**, if your CAC certificates don't appear, run `certutil -scinfo` there.
-- **Environment variables:** `AVD_AAD_HELPER` sets a browser sign-in helper path. `AVD_INSECURE_CERT=1` adds `/cert:ignore`, which disables TLS certificate checking, so use it only to diagnose problems.
 
 ## Why two scripts?
 
@@ -72,7 +77,7 @@ Browser-only CAC use and AVD are separate problems, and not everyone needs both.
 
 | Script | Who needs it | What it does |
 |--------|--------------|--------------|
-| `cac_setup.sh` | Everyone | Installs the smart card stack, imports DoD CAs into your browsers, registers the CAC with them. |
+| `cac_setup.sh` | All CAC Users | Installs the smart card stack, imports DoD CAs into your browsers, registers the CAC with them. |
 | `avd_setup.sh` | AVD users | Installs FreeRDP and an `avd-connect` wrapper that passes your CAC through to the remote session. |
 
 The AVD web client can't redirect smart cards, so NIPR-only sites opened from inside a browser-based AVD session fail. A native RDP client with smart card redirection fixes that.
@@ -84,8 +89,6 @@ The AVD web client can't redirect smart cards, so NIPR-only sites opened from in
 | Reader found, no card | Reseat the card and check the reader is supported by CCID. |
 | No "CAC Module" in Firefox | Quit Firefox fully and re-run `cac_setup.sh`. Launch Firefox once first if it has no profile. |
 | Snap Firefox can't see the card | `sudo snap connect firefox:pcscd`, then `sudo snap refresh`. |
-| AVD sign-in fails with HTTP 401 | Use `--gov` for Government/DoD tenants, and check `xfreerdp /version`. |
-| `avd-connect` says FreeRDP not found | Run `avd_setup.sh`, and make sure `~/.local/bin` is on your `PATH`. |
 
 ## License
 
