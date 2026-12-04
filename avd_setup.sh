@@ -66,6 +66,29 @@ install_freerdp() {
 
 install_freerdp || warn "FreeRDP install failed; installing the wrapper anyway."
 
+# AVD sign-in needs FreeRDP 3.x; Azure Government/DoD works best on 3.34+ (built-in cloud support).
+check_freerdp_version() {
+  local fr="" c v major rest minor id=""
+  for c in xfreerdp3 sdl-freerdp3 xfreerdp sdl-freerdp; do
+    command -v "$c" >/dev/null && { fr="$c"; break; }
+  done
+  [ -z "$fr" ] && { warn "No FreeRDP binary found after install."; return; }
+  v="$("$fr" /version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)"
+  major="${v%%.*}"; rest="${v#*.}"; minor="${rest%%.*}"
+  info "FreeRDP $v ($fr)"
+  if [ "${major:-0}" -gt 3 ] || { [ "${major:-0}" -eq 3 ] && [ "${minor:-0}" -ge 34 ]; }; then return; fi
+
+  warn "FreeRDP $v is older than 3.34. Azure Government/DoD sign-in will use manual overrides that are less tested."
+  [ -r /etc/os-release ] && id="$(. /etc/os-release; echo "${ID:-}")"
+  case "$id" in
+    debian) warn "Debian: stable ships an old FreeRDP; try 'sudo apt install -t <release>-backports freerdp3-x11' (backports are newer)." ;;
+    ubuntu) warn "Ubuntu: repos ship 3.32.x or older." ;;
+    arch|manjaro|endeavouros) warn "Arch: 'extra' lags upstream; check for a newer freerdp package or the AUR." ;;
+  esac
+  warn "For the built-in fix, build FreeRDP 3.34+ from source: https://github.com/FreeRDP/FreeRDP"
+}
+check_freerdp_version
+
 bin="$HOME/.local/bin"
 mkdir -p "$bin"
 install -m 0755 "$WRAPPER" "$bin/avd-connect"
@@ -75,8 +98,8 @@ case ":$PATH:" in *":$bin:"*) ;; *) warn "$bin is not on your PATH." ;; esac
 cat <<'EOF'
 
 Done. Usage:
-  avd-connect workspace.rdpw            # commercial Azure
-  avd-connect --gov workspace.rdpw      # Azure Government / DoD
-Sign-in opens a browser; pick your CAC cert there.
+  avd-connect                  # first run asks for your .rdpw file and saves a copy
+  avd-connect FILE.rdpw        # or point it at a file directly
+Azure Government vs commercial is detected from the file. Sign-in opens a browser; pick your CAC cert there.
 If CAC certs don't appear inside the remote session, run `certutil -scinfo` there.
 EOF
