@@ -24,9 +24,10 @@ Validate you CAC works by:
 3. Visit a CAC-protected site and choose your certificate.
 
 For Army Azure Virtual Desktop access:
-1. You will need to first pull a .rdpw file from the Remote Desktop Web Client here: https://client.wvd.azure.us/arm/webclient/index.html
-2. After signing in click on the gear icon in the top right cornersettings, and swap from "open resources in the browser" to "Download the rdp file"sc
-3. Running avd-connect should prompt you for the .rdpw file, pass the path to it and it should redirect you to a web browser sign in before launching 
+1. You will need to sign in and pull a .rdpw file from the Remote Desktop Web Client here: https://client.wvd.azure.us/arm/webclient/index.html
+2. After signing in, click the gear icon in the top right corner, and swap from "open resources in the browser" to "Download the rdp file"
+3. Running avd-connect should have pull the most recent .rdpw file from your Downloads, and it should redirect you to a web browser sign in before launching
+4. The .rdpw files expire periodically and will need to be pulled routinely
 
 ## `cac_setup.sh`
 
@@ -34,7 +35,7 @@ Supports apt, dnf, pacman and zypper.
 
 1. Installs `pcscd`, the CCID driver, OpenSC, NSS tools, `openssl`, `unzip` and `curl`.
 2. Enables and starts `pcscd` (socket-activated, so the service may show as inactive until something uses the reader).
-3. Downloads the DoD PKI bundle from DISA and splits it into individual certificates.
+3. Downloads the DoD PKI bundle from militarycac.com, checks the fingerprints, and splits it into individual certificates.
 4. Prints the root CA fingerprints before importing anything.
 5. Imports the CAs and registers OpenSC's PKCS#11 module as "CAC Module" in:
    - Firefox (native and snap)
@@ -57,8 +58,9 @@ Close your browser before running it. Open browsers can lock their certificate d
 `avd_setup.sh` installs FreeRDP and copies `bin/avd-connect` to `~/.local/bin`.
 
 ```bash
-avd-connect workspace.rdpw            # commercial Azure
-avd-connect --gov workspace.rdpw      # Azure Government / DoD
+avd-connect                        Finds the newest .rdpw/.rdp in Downloads each run.
+avd-connect FILE.rdpw              Use this file instead.
+avd-connect --gov | --commercial   Override cloud detection (normally read from the .rdpw)
 ```
 
 Anything extra you pass is handed straight to FreeRDP.
@@ -89,6 +91,7 @@ The AVD web client can't redirect smart cards, so NIPR-only sites opened from in
 | Reader found, no card | Reseat the card and check the reader is supported by CCID. |
 | No "CAC Module" in Firefox | Quit Firefox fully and re-run `cac_setup.sh`. Launch Firefox once first if it has no profile. |
 | Snap Firefox can't see the card | `sudo snap connect firefox:pcscd`, then `sudo snap refresh`. |
+| avd-connect fails after working prior | Pull a new .rpdw cert from the Remote Desktop Web Client|
 
 ## License
 
