@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
 # avd-connect - Launch Azure Virtual Desktop with FreeRDP and CAC smart card redirection.
-#   avd-connect                   First run asks for your .rdpw file and keeps a copy; later runs just connect.
-#   avd-connect FILE.rdpw         Use this file instead (not saved).
+#   avd-connect                        Finds the newest .rdpw/.rdp in Downloads each run.
+#   avd-connect FILE.rdpw              Use this file instead.
 #   avd-connect --gov | --commercial   Override cloud detection (normally read from the .rdpw).
-# Saved files live in ${XDG_CONFIG_HOME:-~/.config}/avd-connect/ - delete the file there to switch workspaces.
 # Extra arguments go straight to FreeRDP.
-# Env: AVD_AAD_HELPER=PATH  browser sign-in helper (default: autodetect)
-#      AVD_DYNAMIC_RES=1    resize session with the window (fails if the .rdpw sets smart sizing)
-#      AVD_INSECURE_CERT=1  adds /cert:ignore; weakens TLS checks, for diagnosis only
-#      AVD_DRYRUN=1         print the FreeRDP command instead of running it
+# Env: AVD_DOWNLOADS_DIR=PATH  override Downloads directory (default: XDG DOWNLOAD or ~/Downloads)
+#      AVD_AAD_HELPER=PATH     browser sign-in helper (default: autodetect)
+#      AVD_DYNAMIC_RES=1       resize session with the window (fails if the .rdpw sets smart sizing)
+#      AVD_INSECURE_CERT=1     adds /cert:ignore; weakens TLS checks, for diagnosis only
+#      AVD_DRYRUN=1            print the FreeRDP command instead of running it
 set -u
 
-CONF="${XDG_CONFIG_HOME:-$HOME/.config}/avd-connect"
 CLOUD=auto
 passthru=()
 for a in "$@"; do
@@ -24,6 +23,22 @@ for a in "$@"; do
 done
 
 die() { echo "avd-connect: $*" >&2; exit 1; }
+
+get_downloads_dir() {
+  if [ -n "${AVD_DOWNLOADS_DIR:-}" ]; then
+    printf '%s\n' "$AVD_DOWNLOADS_DIR"
+    return 0
+  fi
+  if command -v xdg-user-dir >/dev/null 2>&1; then
+    local d
+    d="$(xdg-user-dir DOWNLOAD 2>/dev/null || true)"
+    if [ -n "$d" ] && [ -d "$d" ]; then
+      printf '%s\n' "$d"
+      return 0
+    fi
+  fi
+  printf '%s\n' "$HOME/Downloads"
+}
 
 # ---- find FreeRDP
 if   command -v xfreerdp3 >/dev/null; then FR=xfreerdp3
@@ -44,26 +59,27 @@ for a in "${passthru[@]+"${passthru[@]}"}"; do
 done
 
 pick_file() {
-  mkdir -p "$CONF" && chmod 700 "$CONF"
-  local files=() f p dest
-  shopt -s nullglob
-  files=("$CONF"/*.rdpw "$CONF"/*.rdp)
-  shopt -u nullglob
+  local dl_dir files=() newest="" p
+  dl_dir="$(get_downloads_dir)"
 
-  if [ "${#files[@]}" -eq 1 ]; then RDPFILE="${files[0]}"; return 0; fi
-
-  if [ "${#files[@]}" -gt 1 ]; then
-    [ -t 0 ] || die "several files in $CONF; pass the one you want on the command line."
-    echo "Which desktop?" >&2
-    select f in "${files[@]##*/}"; do
-      if [ -n "${f:-}" ]; then RDPFILE="$CONF/$f"; return 0; fi
-    done
-    return 1
+  if [ -d "$dl_dir" ]; then
+    while IFS= read -r -d '' f; do
+      files+=("$f")
+    done < <(find "$dl_dir" -maxdepth 1 -type f \( -iname '*.rdpw' -o -iname '*.rdp' \) -printf '%T@ %p\0' 2>/dev/null \
+      | sort -z -nr \
+      | cut -z -d' ' -f2-)
   fi
 
-  [ -t 0 ] || die "no .rdpw file saved in $CONF; run avd-connect from a terminal or pass a file."
-  echo "No workspace file saved yet (it will be kept in $CONF)." >&2
-  echo "Enter the path to your .rdpw/.rdp file. You can drag the file into this window." >&2
+  if [ "${#files[@]}" -ge 1 ]; then
+    newest="${files[0]}"
+    echo "avd-connect: using workspace file from Downloads: $newest" >&2
+    RDPFILE="$newest"
+    return 0
+  fi
+
+  [ -t 0 ] || die "no .rdpw or .rdp file found in $dl_dir; download a fresh one or pass a file path."
+  echo "No .rdpw or .rdp file found in $dl_dir." >&2
+  echo "Enter the path to your .rdpw/.rdp file (you can drag it into this window), or press Enter to cancel." >&2
   while true; do
     read -e -r -p "File (blank to cancel): " p || return 1
     p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"   # trim
@@ -74,11 +90,7 @@ pick_file() {
     [ -f "$p" ] || { echo "Not found: $p" >&2; continue; }
     case "$p" in *.rdp|*.rdpw) ;; *) echo "Expected a .rdp or .rdpw file." >&2; continue ;; esac
     grep -aqi '^full address' "$p" || { echo "That doesn't look like an RDP file." >&2; continue; }
-    dest="$CONF/$(basename "$p")"
-    if [ "$(readlink -f "$p")" != "$(readlink -f "$dest")" ]; then cp -- "$p" "$dest" || return 1; fi
-    chmod 600 "$dest"
-    echo "Saved to $dest" >&2
-    RDPFILE="$dest"
+    RDPFILE="$p"
     return 0
   done
 }
